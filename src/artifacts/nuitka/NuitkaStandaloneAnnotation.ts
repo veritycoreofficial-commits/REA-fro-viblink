@@ -22,6 +22,8 @@ import {
 } from "../ArtifactMemberRangeReader.js";
 import { Budget } from "../../domain/budget.js";
 import type { NuitkaReaderLimits } from "../../domain/artifactReaderLimits.js";
+import type { FileHandle } from "node:fs/promises";
+
 import {
   ArtifactReaderFailure,
   DirectoryArtifactReader,
@@ -34,6 +36,7 @@ import {
   type NuitkaCarrierCandidate,
 } from "./NuitkaCarrierLocator.js";
 import { classifyNuitkaMetadataOnly } from "./NuitkaStructureClassifier.js";
+import { observePyInstallerCookie } from "../pyinstaller/CArchiveLayout.js";
 import {
   nuitkaMetadataSchema,
   type NuitkaMetadata,
@@ -272,6 +275,32 @@ const recognizeMemberImage = async (
  * write it on the occurrence: the scan caller discloses the stop at
  * snapshot level only when the scan already confirmed Nuitka evidence,
  * so ordinary directories keep their `main`-era silent inventory. */
+/** In-memory read handle for the package probe; it owns no file resource. */
+const imageHandle = (image: Buffer): Pick<FileHandle, "read"> => {
+  const read = async (
+    buffer: Buffer,
+    offset: number,
+    length: number,
+    position: number,
+  ) => ({
+    bytesRead: image.subarray(position, position + length).copy(buffer, offset),
+    buffer,
+  });
+  return { read } as Pick<FileHandle, "read">;
+};
+
+const hasCompetingPyInstallerArchive = async (
+  image: Buffer,
+  signal?: AbortSignal,
+): Promise<boolean> => {
+  const observed = await observePyInstallerCookie(
+    imageHandle(image) as FileHandle,
+    image.length,
+    signal,
+  );
+  return observed.ok && observed.value.state === "located";
+};
+
 export const annotateStandaloneDirectoryMember = async (input: {
   readonly reader: Pick<DirectoryArtifactReader, "inspectFile">;
   readonly entry: ArtifactEntry;
@@ -344,6 +373,11 @@ export const annotateStandaloneDirectoryMember = async (input: {
     if (metadataOnly.status === "limited")
       return exhausted(ANNOTATION_TRUNCATION_LIMIT_PARAMETER);
     if (metadataOnly.status === "absent") return { status: "absent" };
+    if (await hasCompetingPyInstallerArchive(image, signal)) {
+      const limitation = `Directory member ${entry.path} carries both Nuitka evidence and a confirmed PyInstaller CArchive; the competing format claims stay unasserted.`;
+      occurrence.limitations.push(limitation);
+      return { status: "conflict", limitation };
+    }
     occurrence.artifact_format = "nuitka";
     occurrence.format_metadata = metadataOnly.metadata;
     occurrence.limitations.push(...metadataOnly.limitations);
@@ -362,6 +396,11 @@ export const annotateStandaloneDirectoryMember = async (input: {
   }
   const candidate = location.candidates[0];
   if (candidate === undefined) return { status: "absent" };
+  if (await hasCompetingPyInstallerArchive(image, signal)) {
+    const limitation = `Directory member ${entry.path} carries both a Nuitka carrier and a confirmed PyInstaller CArchive; the competing format claims stay unasserted.`;
+    occurrence.limitations.push(limitation);
+    return { status: "conflict", limitation };
+  }
   occurrence.artifact_format = "nuitka";
   occurrence.format_metadata = nuitkaMemberMetadata(candidate, member.length);
   return { status: "annotated" };

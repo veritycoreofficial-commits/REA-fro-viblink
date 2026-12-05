@@ -24,7 +24,11 @@ const PE_HEADER_BYTES = 0x400;
 export const peRdataCarrier = (
   payload: Buffer,
   context: { readonly before?: Buffer; readonly after?: Buffer } = {},
-  options: { readonly coffCharacteristics?: number } = {},
+  options: {
+    readonly coffCharacteristics?: number;
+    /** Override the declared SizeOfHeaders the fixture writes. */
+    readonly sizeOfHeaders?: number;
+  } = {},
 ): { readonly bytes: Buffer; readonly payloadOffset: number } => {
   const section = carrierRegionBytes(payload, context);
   const coffAt = 0x80 + 4;
@@ -42,7 +46,7 @@ export const peRdataCarrier = (
   bytes.writeUInt16LE(options.coffCharacteristics ?? 0, coffAt + 18);
   bytes.writeUInt16LE(optionalSize, 0x80 + 20);
   bytes.writeUInt16LE(0x20b, optionalAt);
-  bytes.writeUInt32LE(sectionRva, optionalAt + 60);
+  bytes.writeUInt32LE(options.sizeOfHeaders ?? sectionRva, optionalAt + 60);
   bytes.writeUInt32LE(0, optionalAt + 108);
   bytes.write(".rdata", sectionHeaderAt, "ascii");
   bytes.writeUInt32LE(section.length, sectionHeaderAt + 8);

@@ -465,6 +465,38 @@ describe("ArtifactMemberEmbeddedFormatAnnotator inventory integration", () => {
     }
   });
 
+  it("outer zip + KAX executable containing PyInstaller: the Nuitka payload owns the member", async () => {
+    // The KAX executable stores a PyInstaller archive as one of its member
+    // files. Inside a ZIP the whole executable is one member, so both probes
+    // see their ranges; the containing Nuitka payload must own the member
+    // instead of being reported as a format conflict.
+    const carrier = elfRoDataCarrier(
+      kaxPayload({
+        dialect: "posix",
+        members: [{ name: "inner.bin", flags: 0, content: pyInstallerImage() }],
+      }),
+    ).bytes;
+    const root = await createTestTempDirectory(
+      "rea-nuitka-embedded-kax-pyinstaller-",
+    );
+    const writer = new ZipWriter(new Uint8ArrayWriter());
+    await writer.add("nuitka.bin", new Uint8ArrayReader(carrier));
+    await writeFile(join(root, "outer.zip"), await writer.close());
+    const reader = new ZipArtifactReader(join(root, "outer.zip"), "zip");
+    try {
+      const result = await scanReader(reader, [reader]);
+      const nested = result.occurrences.find(
+        ({ logical_path }) => logical_path === "nuitka.bin",
+      );
+      expect(nested?.artifact_format).toBe("nuitka");
+      expect(nested?.format_metadata?.kind).toBe("nuitka");
+      expect(nested?.limitations.join(" ")).not.toMatch(/format_conflict/);
+      expect(result.nuitkaEmbedded.limitations).toEqual([]);
+    } finally {
+      await reader.close();
+    }
+  });
+
   it("outer Nuitka onefile + inner PyInstaller: the member keeps its declaration and records the archive beside it", async () => {
     const carrier = elfRoDataCarrier(
       kaxPayload({
@@ -506,6 +538,58 @@ describe("ArtifactMemberEmbeddedFormatAnnotator inventory integration", () => {
       expect(entry.nested?.offset).toBeTypeOf("number");
       expect(entry.nested?.length).toBeGreaterThan(0);
       expect(entry.nested?.nuitka).toBeUndefined();
+      expect(result.nuitkaEmbedded.truncated).toBe(false);
+    } finally {
+      await reader?.close();
+      await handle.close();
+    }
+  });
+
+  it("outer Nuitka onefile + nested Nuitka executable containing PyInstaller: the member records its own Nuitka carrier", async () => {
+    // The outer payload stores a Nuitka executable, and that executable
+    // stores a PyInstaller member. The stored executable's own confirmed
+    // Nuitka carrier must be the nested fact; the PyInstaller archive lies
+    // one level deeper and must not replace it.
+    const innerNuitka = elfRoDataCarrier(
+      kaxPayload({
+        dialect: "posix",
+        members: [{ name: "py.bin", flags: 0, content: pyInstallerImage() }],
+      }),
+    ).bytes;
+    const carrier = elfRoDataCarrier(
+      kaxPayload({
+        dialect: "posix",
+        members: [{ name: "inner.bin", flags: 0, content: innerNuitka }],
+      }),
+    ).bytes;
+    const root = await createTestTempDirectory("rea-nuitka-embedded-nested-");
+    const path = join(root, "image");
+    await writeFile(path, carrier);
+    const handle = await open(path, "r");
+    let reader: NuitkaArtifactReader | undefined;
+    try {
+      const probe = await classifyNuitkaStructure(handle, carrier.length);
+      if (probe.status !== "located")
+        throw new Error(`fixture unexpectedly classified ${probe.status}`);
+      const admission: NuitkaAdmission = {
+        kind: "nuitka",
+        structure: probe.structure,
+        source: { handle, initial: await handle.stat() },
+        metadataBytesUsed: probe.structure.metadataBytesUsed,
+      };
+      reader = new NuitkaArtifactReader(
+        path,
+        admission,
+        DEFAULT_NUITKA_READER_LIMITS,
+      );
+      const result = await scanReader(reader, [reader]);
+      const inner = result.occurrences.find(
+        ({ logical_path }) => logical_path === "inner.bin",
+      );
+      expect(inner?.format_metadata?.kind).toBe("nuitka-entry");
+      const entry = inner?.format_metadata as NuitkaEntryMetadata;
+      expect(entry.nested?.format).toBe("nuitka");
+      expect(entry.nested?.nuitka?.carrier).toBe("elf-section");
       expect(result.nuitkaEmbedded.truncated).toBe(false);
     } finally {
       await reader?.close();

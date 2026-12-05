@@ -30,6 +30,7 @@ import type { ParseFailure } from "../../domain/parseFailure.js";
 import {
   disambiguateKaxKayDialect,
   NUITKA_EXPANDED_BYTES_LIMIT_NAME,
+  NUITKA_MEMBER_BYTES_LIMIT_NAME,
   NUITKA_MEMBER_COUNT_LIMIT_NAME,
   probeKaxKayStreamFirstRecord,
   type NuitkaStreamProbeResult,
@@ -73,6 +74,9 @@ export interface NuitkaStructureClassificationOptions {
   /** Records the caller's `member_count` admits; the dialect decision
    * stops one record past it instead of materializing the whole stream. */
   readonly memberCount?: number;
+  /** Per-member decompressed bytes the caller admits; probes check it
+   * before inflating a per-file frame. */
+  readonly memberBytes?: number;
 }
 
 const carrierClaim = (
@@ -144,6 +148,7 @@ const headReadings = async (
   payload: Buffer,
   candidate: NuitkaCarrierCandidate,
   expandedBytesRemaining: number | undefined,
+  memberBytes: number | undefined,
   signal?: AbortSignal,
 ): Promise<HeadVerdict> => {
   const readings: LocatedReading[] = [];
@@ -160,6 +165,7 @@ const headReadings = async (
         ...(remaining === undefined
           ? {}
           : { expandedBytesRemaining: remaining }),
+        ...(memberBytes === undefined ? {} : { maxMemberBytes: memberBytes }),
       },
       signal,
     );
@@ -171,7 +177,8 @@ const headReadings = async (
       const { failure } = probe;
       if (
         failure.kind === "limit" &&
-        failure.limit.name === NUITKA_EXPANDED_BYTES_LIMIT_NAME &&
+        (failure.limit.name === NUITKA_EXPANDED_BYTES_LIMIT_NAME ||
+          failure.limit.name === NUITKA_MEMBER_BYTES_LIMIT_NAME) &&
         budgetStop === null
       )
         budgetStop = failure;
@@ -193,6 +200,7 @@ const uniqueDialectReadings = async (
   candidate: NuitkaCarrierCandidate,
   expandedBytesRemaining: number | undefined,
   maxRecords: number | undefined,
+  maxMemberBytes: number | undefined,
 ): Promise<HeadVerdict> => {
   const { readings } = verdict;
   if (
@@ -208,6 +216,7 @@ const uniqueDialectReadings = async (
     carrierLength: candidate.payloadLength,
     ...(expandedBytesRemaining === undefined ? {} : { expandedBytesRemaining }),
     ...(maxRecords === undefined ? {} : { maxRecords }),
+    ...(maxMemberBytes === undefined ? {} : { maxMemberBytes }),
   });
   const expandedBytesUsed =
     verdict.expandedBytesUsed + disambiguation.decompressedBytes;
@@ -512,6 +521,7 @@ const classifyUncancelled = async (
     DEFAULT_NUITKA_READER_LIMITS.metadata_read_bytes;
   const expandedBytes = options?.expandedBytes;
   const memberCount = options?.memberCount;
+  const memberBytes = options?.memberBytes;
   abortIfNeeded(signal);
   if (fileSize > metadataReadBytes)
     return {
@@ -580,18 +590,22 @@ const classifyUncancelled = async (
         expandedBytes === undefined
           ? undefined
           : Math.max(0, expandedBytes - located.expandedBytesUsed);
+      // Fat slices are independent carriers: one reader inventories the
+      // container only when every slice carries the same layout family. The
+      // first slice's layout must not choose the branch before this check.
+      if (
+        new Set(located.candidates.map((candidate) => candidate.layout)).size >
+        1
+      )
+        return {
+          status: "unsupported",
+          message:
+            "The fat Nuitka container mixes TOC and KAX/KAY stream slices; no single reader inventories both layout families.",
+          claims: located.candidates.map((candidate) =>
+            carrierClaim(candidate, candidateEvidence(candidate)),
+          ),
+        };
       if (first.layout === "toc") {
-        // Fat slices are independent carriers: one reader inventories the
-        // container only when every slice carries the same layout family.
-        if (located.candidates.some((candidate) => candidate.layout !== "toc"))
-          return {
-            status: "unsupported",
-            message:
-              "The fat Nuitka container mixes TOC and KAX/KAY stream slices; no single reader inventories both layout families.",
-            claims: located.candidates.map((candidate) =>
-              carrierClaim(candidate, candidateEvidence(candidate)),
-            ),
-          };
         // The root records the locator's decompression once; the slices
         // carry none of it again.
         const slices = located.candidates.map((candidate) =>
@@ -629,6 +643,7 @@ const classifyUncancelled = async (
           payload,
           candidate,
           headRemaining,
+          memberBytes,
           signal,
         );
         const verdict = await uniqueDialectReadings(
@@ -639,6 +654,7 @@ const classifyUncancelled = async (
             ? undefined
             : headRemaining - head.expandedBytesUsed,
           memberCount === undefined ? undefined : memberCount + 1,
+          memberBytes,
         );
         if (verdict.budgetStop !== null) {
           // A record-allowance stop is the caller's member_count binding,
@@ -652,6 +668,17 @@ const classifyUncancelled = async (
               status: "limited",
               limit: "artifact_limits.nuitka.member_count",
               message: `The confirmed member stream holds more records than artifact_limits.nuitka.member_count admits before its terminator; the layout stays unknown. Raise artifact_limits.nuitka.member_count to examine it.`,
+              readBytes: located.readBytes,
+              claims: [claim],
+            };
+          if (
+            verdict.budgetStop.kind === "limit" &&
+            verdict.budgetStop.limit.name === NUITKA_MEMBER_BYTES_LIMIT_NAME
+          )
+            return {
+              status: "limited",
+              limit: "artifact_limits.nuitka.member_bytes",
+              message: `The confirmed member stream declares a per-file member beyond artifact_limits.nuitka.member_bytes before the head interpretation was decided; the layout stays unknown. Raise artifact_limits.nuitka.member_bytes to examine it.`,
               readBytes: located.readBytes,
               claims: [claim],
             };
