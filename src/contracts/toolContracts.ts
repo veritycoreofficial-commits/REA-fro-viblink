@@ -18,6 +18,7 @@ import { BAML_TOOL_CONTRACTS } from "./managed/bamlToolContracts.js";
 import { PROTOBUF_DESCRIPTOR_TOOL_CONTRACTS } from "./managed/protobufDescriptorToolContracts.js";
 import { DEB_PACKAGE_TOOL_CONTRACTS } from "./deb/debPackageToolContracts.js";
 import { NUGET_NUPKG_TOOL_CONTRACTS } from "./nuget/nupkgToolContracts.js";
+import { SQUIRREL_PACKAGE_TOOL_CONTRACTS } from "./squirrel/squirrelPackageToolContracts.js";
 import { VSIX_PACKAGE_TOOL_CONTRACTS } from "./vsix/vsixPackageToolContracts.js";
 import { OCI_IMAGE_LAYOUT_TOOL_CONTRACTS } from "./oci/ociImageLayoutToolContracts.js";
 import { YARA_TOOL_CONTRACTS } from "./yara/yaraToolContracts.js";
@@ -83,6 +84,7 @@ const CATALOG_CONTRACT_GROUPS = {
   PYTHON_PYC_TOOL_CONTRACTS,
   DEB_PACKAGE_TOOL_CONTRACTS,
   NUGET_NUPKG_TOOL_CONTRACTS,
+  SQUIRREL_PACKAGE_TOOL_CONTRACTS,
   VSIX_PACKAGE_TOOL_CONTRACTS,
   BAML_TOOL_CONTRACTS,
   OCI_IMAGE_LAYOUT_TOOL_CONTRACTS,
